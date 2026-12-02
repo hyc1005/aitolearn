@@ -14,7 +14,7 @@ from .models import active_provider, provider_key
 from .snapshots import current_snapshot, table_data
 from .store import all_of, get, new_id, put
 
-SUPPORTED = {"generate_recommendation", "confirm_import", "publish_material", "retry_job", "stop_job", "approve_draft", "assign_follow_up",
+SUPPORTED = {"course_advice_generate", "course_advice_edit", "course_advice_review", "course_advice_confirm", "generate_recommendation", "confirm_import", "publish_material", "retry_job", "stop_job", "approve_draft", "assign_follow_up",
              "correct_attempt", "revise_draft", "revise_material", "revise_exercises"}
 CORRECTION_FIELDS = {"学生编号", "材料编号", "主题编号", "节点编号", "评分状态", "得分", "满分", "评分点得分"}
 MAX_TURNS = 60
@@ -164,7 +164,7 @@ def material_version(document):
 
 
 def proposal_card(item):
-    labels = {"confirm_import": "确认数据", "generate_recommendation": "生成学习建议",
+    labels = {"course_advice_generate": "生成课程建议", "course_advice_edit": "修改课程建议", "course_advice_review": "终审课程建议", "course_advice_confirm": "确认课程建议", "confirm_import": "确认数据", "generate_recommendation": "生成学习建议",
               "publish_material": "发布教学资料", "retry_job": "重试任务",
               "correct_attempt": "修正作答异常", "revise_draft": "修订学习建议", "revise_material": "校订资料",
               "approve_draft": "确认学习建议", "stop_job": "停止任务", "assign_follow_up": "登记练后跟踪",
@@ -287,6 +287,7 @@ def save_session(conn, session_id, request, result):
     if getattr(request, 'course_id', ''):
         context['course_id'] = request.course_id
         context['course_student_id'] = request.course_student_id
+        context['course_class_name'] = request.course_class_name
     turn = {"question": request.question, "answer": result.get("answer", ""), "parts": result.get("parts", []),
             "trace": result.get("trace", []), "mode": result.get("mode"), "context": context,
             "cards": result.get("cards", []), "snapshot_id": result.get("snapshot_id", ""),

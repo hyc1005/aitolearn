@@ -52,8 +52,8 @@ type Result = {
   title?: string
   snapshot_id?: string; session_id?: string; context?: Context
 }
-type Context = { student: string; group: string; node: string; anchor_event?: string; snapshot_id?: string }
-type ToolStep = { tool: string; status: string; count?: number | null; student?: string; group?: string; node?: string; indicator?: string; origin?: string }
+type Context = { student: string; group: string; node: string; anchor_event?: string; snapshot_id?: string; course_id?: string; course_student_id?: string; course_class_name?: string }
+type ToolStep = { tool: string; status: string; count?: number | null; student?: string; group?: string; node?: string; indicator?: string; origin?: string; message?: string }
 type ProcessStep = { type: 'reasoning'; round?: string; text: string }
   | { type: 'tool'; call?: string; step: ToolStep }
   | { type: 'fallback' }
@@ -67,6 +67,8 @@ type Props = {
   courseId: string
   setCourseId: (value: string) => void
   courseStudentId: string
+  courseClassName: string
+  setCourseClassName: (value: string) => void
   setCourseStudentId: (value: string) => void
   snapshot?: string
   pendingRun?: string
@@ -91,7 +93,7 @@ type Props = {
 
 const SESSION_KEY = 'aitolearn.chat.session'
 const TOOL_LABELS: Record<string, string> = {
-  read_course_records:'读取课程学生记录',
+  read_course_records:'读取课程学生记录', read_course_record_page:'分页读取课程记录与统计', read_course_imports:'查看课程导入批次', discover_courses:'发现课程', discover_course:'查看当前课程', discover_classes:'查找班级', discover_students:'查找学生', discover_activities:'查找活动', read_course_advice:'读取课程建议', propose_course_advice_generate:'准备生成课程建议', propose_course_advice_edit:'准备修改课程建议', propose_course_advice_review:'准备终审课程建议', propose_course_advice_confirm:'准备确认课程建议',
   resolve_scope:'解析查询对象', read_profile:'读取指标和覆盖人数', read_evidence:'读取原始作答',
   search_materials:'检索资料', read_exercises:'查找练习', read_follow_ups:'读取练后回看',
   read_distribution:'读取班级分布', read_attachments:'读取附件', read_cleaning:'查看清洗进度',
@@ -165,12 +167,12 @@ function updateProcess(steps: ProcessStep[], event: any): ProcessStep[] {
 function toolSummary(step: ToolStep) {
   const status: Record<string, string> = {
     ok: '已完成', waiting: '等待选择或确认', no_scored_answers: '暂无有效作答', queued: '排队中',
-    running: '执行中', done: '已完成', failed: '任务失败', missing: '未找到对象', stopped: '已停止',
+    needs_confirmation: '待教师确认', error: '执行失败', running: '执行中', done: '已完成', failed: '任务失败', missing: '未找到对象', stopped: '已停止',
   }
   return [TOOL_LABELS[step.tool] || '校验工具', step.student || step.group, step.node, step.indicator,
     step.count != null ? step.count + (step.origin ? ' 份' : ' 条') : '',
     step.origin === 'validated_fallback' ? '规则分流' : step.origin === 'agent' ? 'Agent 工具调用' : '',
-    status[step.status] || '请求未满足工具条件'].filter(Boolean).join(' · ')
+    status[step.status] || '请求未满足工具条件', step.message].filter(Boolean).join(' · ')
 }
 
 function TurnProcess({ turn, children }: { turn: Turn; children?: React.ReactNode }) {
@@ -201,9 +203,10 @@ export function LearningChat(props: Props) {
   const [courseStudents, setCourseStudents] = useState<{id: string; name: string; external_id: string; class_name: string}[]>([])
   useEffect(() => { if (props.active) void api<any[]>('/course-data/courses').then(setCourses).catch(() => setCourses([])) }, [props.active])
   useEffect(() => {
-    if (!props.courseId) { setCourseStudents([]); return }
+    setCourseStudents([])
+    if (!props.courseId) return
     let current = true
-    void api<any>('/course-data/courses/' + encodeURIComponent(props.courseId) + '/profile').then(result => {
+    void api<any>('/course-data/courses/' + encodeURIComponent(props.courseId) + '/filters').then(result => {
       if (current) setCourseStudents(result.students)
     }).catch(() => { if (current) setCourseStudents([]) })
     return () => { current = false }
@@ -275,6 +278,10 @@ export function LearningChat(props: Props) {
     catch (error) { setChoiceError((error as Error).message) }
     finally { setSavingChoice(false) }
   }
+  const selectedCourseStudent = courseStudents.find(item => item.id === props.courseStudentId)
+  const courseScope = [courses.find(item => item.id === props.courseId)?.name,
+    selectedCourseStudent?.class_name || props.courseClassName, selectedCourseStudent?.name,
+    selectedCourseStudent?.external_id].filter(Boolean).join(' · ')
   const contextLabel = context.student || context.group || ''
 
   function restoreSession(id: string) {
@@ -292,6 +299,7 @@ export function LearningChat(props: Props) {
       setContext({ ...{ student: '', group: '', node: '' }, ...(session.context || {}) })
       props.setCourseId(session.context?.course_id || '')
       props.setCourseStudentId(session.context?.course_student_id || '')
+      props.setCourseClassName(session.context?.course_class_name || '')
       setTurns((session.turns || []).map((turn: any) => ({
         question: turn.question,
         context: turn.context,
@@ -413,7 +421,7 @@ export function LearningChat(props: Props) {
     } catch { /* the next poll retries */ }
   }
 
-  async function send(question: string, override?: Partial<Context>, history = turns, refs = attachments) {
+  async function send(question: string, override?: Partial<Context>, history = turns, refs = attachments, courseStudentOverride?: string) {
     question = question.trim()
     if (!question || busy || restoring || savingChoice || (stale && !props.courseId)) return
     const outgoing: Context = { ...context, ...override }
@@ -427,7 +435,8 @@ export function LearningChat(props: Props) {
       const result = await streamChat({
           question,
           course_id: props.courseId,
-          course_student_id: props.courseStudentId,
+          course_student_id: courseStudentOverride ?? props.courseStudentId,
+          course_class_name: props.courseClassName,
           attachments: refs,
           session_id: sessionId,
           ...(preferred || {}),
@@ -451,7 +460,13 @@ export function LearningChat(props: Props) {
       if (result.session_id) { setSessionId(result.session_id); write(SESSION_KEY, result.session_id, localStorage) }
       if (result.title) setSessionTitle(result.title)
       if (result.selection) setChoice(result.selection)
-      if (result.context) setContext({ ...result.context, anchor_event: '' })
+      if (result.context) {
+        setContext({ ...result.context, anchor_event: '' })
+        if (props.courseId && result.context.course_id === props.courseId) {
+          if (result.context.course_class_name) props.setCourseClassName(result.context.course_class_name)
+          if (result.context.course_student_id) props.setCourseStudentId(result.context.course_student_id)
+        }
+      }
       setTurns(current => current.map((turn, index) => index === history.length ? { ...turn, result } : turn))
       if (!props.snapshot && result.cards?.some(card => card.kind === 'import'))
         write('aitolearn.import.question', question, sessionStorage)
@@ -569,6 +584,7 @@ export function LearningChat(props: Props) {
   }
 
   function chooseCandidate(option: Record<string, any>, card: CardData) {
+    if (option.kind === 'course_student') { props.setCourseStudentId(option.id); void send(String(card.question || '查看学生记录'), undefined, turns, attachments, option.id); return }
     if (card.kind === 'clarification') { void send(String(option.label)); return }
     const override: Partial<Context> = option.kind === 'student'
       ? { student: option.id, group: '', node: context.node }
@@ -605,8 +621,9 @@ export function LearningChat(props: Props) {
   return <section aria-label="学情对话" className={turns.length ? "learning-chat" : "learning-chat chat-is-empty"}>
     <header className="chat-toolbar">
       <h1 className="chat-title" title={title}>{title}</h1>
-      <Space wrap><Select aria-label="对话选择课程" placeholder="选择课程数据" allowClear disabled={busy} value={props.courseId || undefined} style={{width:160}} options={courses.map(c => ({value:c.id,label:c.name}))} onChange={value => {props.setCourseId(value || ''); props.setCourseStudentId('')}} />
-        {props.courseId && <Select aria-label="对话选择课程学生" placeholder="选择学生" allowClear disabled={busy} value={props.courseStudentId || undefined} style={{width:200}} options={courseStudents.map(s => ({value:s.id,label:[s.class_name,s.name,s.external_id].filter(Boolean).join(' · ')}))} onChange={value => props.setCourseStudentId(value || '')} />}</Space>
+      <Space wrap className="chat-course-filters"><Select aria-label="对话选择课程" placeholder="选择课程数据" allowClear disabled={busy} value={props.courseId || undefined} style={{width:160}} options={courses.map(c => ({value:c.id,label:c.name}))} onChange={value => {props.setCourseId(value || ''); props.setCourseStudentId('')}} />
+        {props.courseId && <Select aria-label="对话选择班级" placeholder="全部班级" allowClear disabled={busy} value={props.courseClassName || undefined} style={{width:150}} options={[...new Set(courseStudents.map(s => s.class_name))].map(name => ({value:name,label:name}))} onChange={value => {props.setCourseClassName(value || ''); props.setCourseStudentId('')}} />}
+        {props.courseId && <Select aria-label="对话选择课程学生" placeholder="选择学生" allowClear disabled={busy} value={props.courseStudentId || undefined} style={{width:200}} options={courseStudents.filter(s => !props.courseClassName || s.class_name === props.courseClassName).map(s => ({value:s.id,label:[s.class_name,s.name,s.external_id].filter(Boolean).join(' · ')}))} onChange={value => props.setCourseStudentId(value || '')} />}</Space>
       <Space size={4} className="chat-toolbar-actions">
         {historyMobile ? <>
           <Tooltip title="最近对话"><Button type="text" icon={<HistoryOutlined />} disabled={historyDisabled} aria-label="最近对话" aria-haspopup="dialog" onClick={() => void showHistory(true)} /></Tooltip>
@@ -706,6 +723,7 @@ export function LearningChat(props: Props) {
       {(stale || choiceError) && <p role="status">{choiceError || '本会话原模型或思考档位已不可用，请为下一条消息重选。'}</p>}
       {!!attachments.length && <Space wrap>{attachments.map(item => <Tag key={item.name} closable
         onClose={() => setAttachments(old=>old.filter(ref=>ref !== item))}>{item.name} · 本轮参考</Tag>)}</Space>}
+      {courseScope && <div className="composer-course-scope">提问范围 · {courseScope}</div>}
       <Input.TextArea ref={composerInput} aria-label="输入学情问题" placeholder={contextLabel ? `询问 ${contextLabel}，或说“帮我生成建议”` : props.snapshot ? '例如：看看这次测验哪些指标需要复习' : '可先了解如何导入，或添加仅本轮参考的文件'}
         variant="borderless" maxLength={1200} autoSize={{ minRows: 2, maxRows: 5 }} value={draft} onChange={event => setDraft(event.target.value)}
         onPressEnter={handleComposerEnter} />
@@ -861,7 +879,7 @@ function ResultCard({ card, api, snapshot, readEvidence, confirmProposal, choose
   if (card.kind === 'proposal') {
     const confirmed = card.status === 'confirmed'
     return <Card size="small" className="chat-card" title={card.title || '操作提案'}>
-      <p>{card.payload?.before !== undefined ? (confirmed ? '修订已提交。' : '核对以下改动后再确认。')
+      <p>{card.action?.startsWith('course_advice_') ? (confirmed ? '操作已完成。' : '请核对课程、学生、建议版本及操作内容后确认。') : card.payload?.before !== undefined ? (confirmed ? '修订已提交。' : '核对以下改动后再确认。')
         : card.action === 'publish_material' ? (confirmed ? '资料已进入发布队列。' : '确认后开始建立索引并发布这个资料版本。')
         : card.action === 'retry_job' ? (confirmed ? '任务已重新排队。' : '确认后重试这次失败的任务。')
         : card.action === 'stop_job' ? (confirmed ? '停止请求已提交。正在运行的任务会在可停止的阶段结束。' : '确认后停止这个任务。')
@@ -871,9 +889,10 @@ function ResultCard({ card, api, snapshot, readEvidence, confirmProposal, choose
         : '建议任务已开始，进度与终审结果会保留在任务详情。')
         : (card.action === 'confirm_import' ? '复核已完成。确认后建立数据快照，后续诊断和建议都读取该快照。'
         : '将使用当前快照生成学情解读、建议草稿并执行独立终审。')}</p>
+      {card.action?.startsWith('course_advice_') && <div><p>{card.payload?.course_name} · {card.payload?.class_name} · {card.payload?.student_name}（学号 {card.payload?.student_external_id || '未提供'}；ID {card.payload?.student_id}）</p>{card.payload?.revision && <p>建议版本 {card.payload.revision}</p>}{card.payload?.advice_text && !card.payload?.before && <pre className="preserve">{JSON.stringify(card.payload.advice_text, null, 2)}</pre>}{card.payload?.review && <pre className="preserve">{JSON.stringify(card.payload.review, null, 2)}</pre>}{card.payload?.before && <><p>修改前</p><pre className="preserve">{JSON.stringify(card.payload.before, null, 2)}</pre><p>修改后</p><pre className="preserve">{JSON.stringify(card.payload.after, null, 2)}</pre></>}</div>}
       {(card.payload?.student || card.payload?.group) && <p><Tag>{card.payload.student || card.payload.group}</Tag><Tag>{card.payload.node || '全部测验'}</Tag></p>}
       {card.action === 'assign_follow_up' && <p>基线 {card.payload?.baseline_node} · 方向 {(card.payload?.directions || []).join('、')}</p>}
-      {card.payload?.before !== undefined && <dl>
+      {card.payload?.before !== undefined && !card.action?.startsWith('course_advice_') && <dl>
         <dt>修改前 {card.payload.field || ''}</dt><dd className="preserve">{card.payload.before || '空白'}</dd>
         <dt>修改后</dt><dd className="preserve">{card.payload.after}</dd>
       </dl>}
@@ -904,22 +923,23 @@ function ProposalTask({ id, api, openRun, openDraft, openPage }: Pick<Props, 'ap
         const value = await api<NonNullable<typeof task>>('/chat/tasks/' + encodeURIComponent(id))
         if (!active) return
         setTask(value)
-        if (value.state === 'done' || value.state === 'failed') return
+        if (value.state === 'done' || value.state === 'failed' || value.state === 'stopped') return
       } catch { /* Retry transient read failures. */ }
       if (active) timer = setTimeout(poll, 2500)
     }
     void poll()
     return () => { active = false; clearTimeout(timer) }
-  }, [api, id])
+  }, [api, id, task?.state === 'queued'])
   return <Space wrap>
     {task?.state === 'running' && <ActiveStatus label={({ snapshot: '读取快照', interpret: '学情解读',
-      generate: '生成草稿', final_review: '模型终审' } as Record<string, string>)[task.stage || ''] || '正在处理任务'} />}
+      generate: '生成草稿', final_review: '模型终审', course_advice_model: '处理课程建议' } as Record<string, string>)[task.stage || ''] || '正在处理任务'} />}
     {task?.state === 'running' && task.model_retrying && <Tag>正在重试</Tag>}
-    {task && task.state !== 'running' && <Tag>{({ queued: '排队中', running: '执行中', done: '已完成', failed: '失败', stopped: '已停止' } as Record<string, string>)[task.state] || task.state}
+    {task && task.state !== 'running' && <Tag>{({ queued: '排队中', needs_confirmation: '待教师确认', error: '执行失败', running: '执行中', done: '已完成', failed: '失败', stopped: '已停止' } as Record<string, string>)[task.state] || task.state}
 </Tag>}
     {task?.error && <Typography.Text type="danger">{task.error}</Typography.Text>}
-    <Button onClick={() => task && !['clean', 'generate', 'recommendation_review'].includes(task.kind)
-      ? openPage('settings') : openRun(id)}>打开任务</Button>
+    {task?.kind.startsWith('course_advice_') && <><Button onClick={() => openPage('student')}>查看课程建议</Button>{task.state === 'failed' && <Button onClick={() => void api('/jobs/' + encodeURIComponent(id) + '/retry', {method:'POST'}).then(() => setTask({...task, state:'queued', error:undefined})).catch((error: Error) => window.alert(error.message))}>重试任务</Button>}</>}
+    {!task?.kind.startsWith('course_advice_') && <Button onClick={() => task && !['clean', 'generate', 'recommendation_review'].includes(task.kind)
+      ? openPage('settings') : openRun(id)}>打开任务</Button>}
     {task?.draft_id && <Button type="primary" onClick={() => openDraft(task.draft_id!)}>查看建议并审核</Button>}
   </Space>
 }

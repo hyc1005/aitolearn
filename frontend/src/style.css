@@ -386,7 +386,7 @@ small { font-size: var(--type-small); }
 .shell.nav-open > .sidebar { transform: translateX(0); }
 .shell > .content, .shell.focused-chat > .content {
   width: 100%; max-width: none; margin-left: 0;
-  transition: margin-left 180ms ease, width 180ms ease;
+
 }
 .shell.nav-open > .content { width: calc(100% - var(--sidebar-width)); margin-left: var(--sidebar-width); }
 .shell-chat:not(.focused-chat) > .content { height: 100dvh; }
@@ -403,7 +403,7 @@ small { font-size: var(--type-small); }
 .shell .sidebar nav:not([hidden]) { display: grid; grid-template-columns: 1fr; gap: 4px; margin: 0; padding: 0; border: 0; }
 .nav-backdrop { position: fixed; z-index: 29; inset: 0; border: 0; background: rgb(0 0 0 / .3); }
 .focused-chat.nav-open .chat-composer-dock { left: var(--sidebar-width); width: calc(100% - var(--sidebar-width)); }
-.focused-chat .chat-composer-dock { transition: left 180ms ease, width 180ms ease; }
+
 @media(max-width:800px) {
   .shell > .sidebar { width: min(240px, 85vw) !important; max-width: min(240px, 85vw) !important; }
   .shell.nav-open > .content { width: 100%; margin-left: 0; }
@@ -473,3 +473,17 @@ small { font-size: var(--type-small); }
 }
 .issue-frequency { display: grid; grid-template-columns: minmax(100px, 2fr) minmax(50px, 1fr) auto; align-items: center; gap: 10px; }
 .issue-frequency meter { width: 100%; }
+.course-import, .course-profile, .course-dashboard { min-width: 0; overflow-wrap: anywhere; }
+.import-issues { margin: 4px 0; padding-inline-start: 1.25rem; }
+.import-issues li + li { margin-top: 4px; }
+.course-import summary { cursor: pointer; padding-block: 6px; }
+.composer-course-scope { color: var(--muted); font-size: var(--type-small); overflow-wrap: anywhere; }
+@media (max-width: 800px) {
+  .course-import .ant-alert-with-description, .course-import .ant-alert:has(.ant-alert-actions) { flex-wrap: wrap; }
+  .course-import input[type=file] { max-width: 100%; }
+  .course-import .ant-btn, .course-dashboard .ant-btn, .course-profile .ant-btn { min-height: 44px; }
+  .chat-toolbar { flex-wrap: wrap; }
+  .chat-course-filters { width: 100%; order: 1; }
+  .chat-course-filters .ant-space-item { flex: 1 1 90px; min-width: 0; }
+  .chat-course-filters .ant-select { width: 100% !important; }
+}

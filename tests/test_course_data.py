@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import io
 import json
@@ -172,6 +173,8 @@ class CourseDataTests(TestCase):
             item = course_advice.review_advice(item['id'], course_advice.Revision(revision=2))
             item = course_advice.confirm_advice(item['id'], course_advice.Revision(revision=2))
         self.assertEqual(item['state'], 'confirmed')
+        repeated = course_advice.confirm_advice(item['id'], course_advice.Revision(revision=2))
+        self.assertEqual(repeated['confirmed_at'], item['confirmed_at'])
 
     def test_agent_reads_only_selected_student_and_course(self):
         raw = '学号,姓名,成绩,满分\n01,小明,3.5,5\n02,小红,4,5\n'.encode()
@@ -186,3 +189,225 @@ class CourseDataTests(TestCase):
         payload = json.loads(model.call_args_list[1].args[1][-1]['content'])
         self.assertEqual(len(payload['records']), 1)
         self.assertEqual(payload['records'][0]['student_name'], '小明')
+
+    def test_agent_discovery_scope_and_proposal_retry(self):
+        from backend.main import confirm_proposal
+        raw = '学号,姓名,成绩\n01,小明,3\n02,小明,4\n'.encode()
+        mapping = course_data.parse('scores.csv', raw)['mapping']
+        batch = invoke(course_data.import_file(self.course['id'], '一班', json.dumps(mapping), hashlib.sha256(raw).hexdigest(), upload(raw)))
+        req = ChatRequest(question='查找小明', course_id=self.course['id'])
+        found, _ = course_agent.execute_tool(req, 'discover_students', {'name': '小明'})
+        self.assertEqual(len(found['students']), 2)
+        student = found['students'][0]['id']
+        scoped = ChatRequest(question='查看', course_id=self.course['id'], course_student_id=student)
+        self.assertEqual(len(course_agent.execute_tool(scoped, 'discover_students', {'name': ''})[0]['students']), 1)
+        with self.assertRaises(ValueError):
+            course_agent.execute_tool(scoped, 'read_course_advice', {'student_id': found['students'][1]['id']})
+        output, card = course_agent.execute_tool(scoped, 'propose_course_advice_generate', {'student_id': student})
+        self.assertEqual(output['status'], 'needs_confirmation')
+        self.assertEqual(course_advice.list_advice(self.course['id'], student), [])
+        draft = course_advice.AdviceText(observation='得分3分', suggestion='核对题目', limitations='仅一次记录')
+        result = confirm_proposal(card['id'])
+        self.assertEqual(confirm_proposal(card['id'])['result'], result['result'])
+        with store.db() as conn:
+            job = store.get(conn, 'job', result['result']['run_id'])
+        with patch('backend.course_advice.structured_review', side_effect=[ValueError('模型失败'), (draft, 'test')]):
+            with self.assertRaises(ValueError):
+                course_advice.run_advice_job(job)
+            self.assertEqual(course_advice.list_advice(self.course['id'], student), [])
+            course_advice.run_advice_job(job)
+            course_advice.run_advice_job(job)
+        self.assertEqual(len(course_advice.list_advice(self.course['id'], student)), 1)
+        item = course_advice.list_advice(self.course['id'], student)[0]
+        _, review_card = course_agent.execute_tool(scoped, 'propose_course_advice_review', {'student_id': student, 'advice_id': item['id']})
+        course_data.change_batch(batch['batch_id'], 'trash')
+        with self.assertRaises(HTTPException):
+            confirm_proposal(review_card['id'])
+        other = course_data.create_course(course_data.Course(name='历史'))
+        with self.assertRaises((ValueError, HTTPException)):
+            course_agent.execute_tool(ChatRequest(question='查看', course_id=other['id']), 'read_course_advice', {'student_id': student})
+
+    def test_pagination_metadata_and_formal_export(self):
+        raw = ('学号,姓名,活动,活动日期,题号,题目内容,课程指标,成绩,满分\n'
+               '01,小明,练习,2026-10-01,1,阅读短文,理解,3,5\n'
+               '01,小明,练习,2026-10-01,2,回答问题,表达,4,5\n').encode()
+        parsed = course_data.parse('scores.csv', raw)
+        self.assertEqual(parsed['issues'], [])
+        batch = invoke(course_data.import_file(self.course['id'], '一班', json.dumps(parsed['mapping']), hashlib.sha256(raw).hexdigest(), upload(raw)))
+        student = course_data.course_profile(self.course['id'])['students'][0]['id']
+        page = course_data.record_page(self.course['id'], student, limit=1)
+        self.assertEqual(page['records'][0]['activity_date'], '2026-10-01')
+        self.assertEqual(page['records'][0]['indicator'], '理解')
+        self.assertEqual(page['statistics']['record_counts_by_kind']['question'], 2)
+        self.assertEqual(page['statistics']['total_score_count'], 0)
+        self.assertEqual(len(course_data.record_page(self.course['id'], student, offset=1, limit=1, version=page['version'])['records']), 1)
+        draft = course_advice.AdviceText(observation='有两题记录', suggestion='复习练习', limitations='仅一次活动')
+        review = course_advice.Review(decision='pass', explanation='记录支持')
+        with patch('backend.course_advice.structured_review', side_effect=[(draft, 'test'), (review, 'test')]):
+            item = course_advice.generate_advice(self.course['id'], course_advice.AdviceScope(student_id=student))
+            item = course_advice.review_advice(item['id'], course_advice.Revision(revision=1))
+            course_advice.confirm_advice(item['id'], course_advice.Revision(revision=1))
+        self.assertEqual(len(course_advice.export_confirmed_advice(self.course['id'])['items']), 1)
+        more = '学号,姓名,成绩\n01,小明,2\n'.encode()
+        invoke(course_data.import_file(self.course['id'], '一班', json.dumps(course_data.parse('scores.csv', more)['mapping']), hashlib.sha256(more).hexdigest(), upload(more)))
+        with self.assertRaises(HTTPException):
+            course_data.record_page(self.course['id'], student, offset=1, version=page['version'])
+        exported = course_advice.export_confirmed_advice(self.course['id'])
+        self.assertEqual(exported['items'], [])
+        self.assertEqual(exported['excluded_stale_or_invalid'], 1)
+        self.assertTrue(course_data.parse('scores.csv', '学号,活动日期,成绩\n01,2026-02-30,1\n'.encode())['issues'])
+
+    def test_queued_review_rejects_revision_change_and_deduplicates(self):
+        raw = '学号,姓名,成绩\n01,甲,3\n'.encode()
+        invoke(course_data.import_file(self.course['id'], '一班', json.dumps(course_data.parse('scores.csv', raw)['mapping']), hashlib.sha256(raw).hexdigest(), upload(raw)))
+        student = course_data.course_profile(self.course['id'])['students'][0]['id']
+        first = course_advice.queue_generation(self.course['id'], course_advice.AdviceScope(student_id=student))
+        self.assertEqual(first['id'], course_advice.queue_generation(self.course['id'], course_advice.AdviceScope(student_id=student))['id'])
+        draft = course_advice.AdviceText(observation='得3分', suggestion='复习', limitations='一次记录')
+        with patch('backend.course_advice.structured_review', return_value=(draft, 'test')):
+            course_advice.run_advice_job(first)
+        item = course_advice.list_advice(self.course['id'], student)[0]
+        job = course_advice.queue_review(self.course['id'], item['id'], course_advice.Revision(revision=1))
+        course_advice.edit_advice(item['id'], course_advice.EditAdvice(revision=1, observation='观察', suggestion='复习', limitations='一次记录'))
+        with self.assertRaises(ValueError):
+            course_advice.run_advice_job(job)
+
+    def test_saved_import_preview_scope_restore_and_confirm(self):
+        raw = '学号,姓名,成绩\n01,甲,3\n'.encode()
+        config = {'sheets': [{'sheet':'', 'mapping':course_data.parse('scores.csv', raw)['mapping'], 'wide_columns':[]}]}
+        saved = asyncio.run(course_data.save_import_preview(self.course['id'], upload(raw), json.dumps(config), '一班'))
+        self.assertEqual(saved['state'], 'preview')
+        restored = course_data.get_import_preview(self.course['id'], saved['id'])
+        self.assertEqual(restored['config'], config)
+        self.assertEqual(restored['sheets'][0]['headers'][0], '学号')
+        self.assertEqual(course_data.list_import_previews(self.course['id'])[0]['valid_count'], 1)
+        other = course_data.create_course(course_data.Course(name='历史'))
+        with self.assertRaises(HTTPException):
+            course_data.get_import_preview(other['id'], saved['id'])
+        result = asyncio.run(course_data.confirm_import_preview(self.course['id'], saved['id'], course_data.PreviewChoices()))
+        self.assertEqual(asyncio.run(course_data.confirm_import_preview(self.course['id'], saved['id'], course_data.PreviewChoices())), result)
+        self.assertEqual(len(course_data.records(self.course['id'])), 1)
+        self.assertEqual(course_data.get_import_preview(self.course['id'], saved['id'])['state'], 'imported')
+
+    def test_saved_preview_detects_changed_identity(self):
+        raw = '学号,姓名,成绩\n01,甲,3\n'.encode()
+        config = {'sheets': [{'sheet':'', 'mapping':course_data.parse('scores.csv', raw)['mapping'], 'wide_columns':[]}]}
+        saved = asyncio.run(course_data.save_import_preview(self.course['id'], upload(raw), json.dumps(config), '一班'))
+        asyncio.run(course_data.import_file(self.course['id'], '一班', json.dumps(config), hashlib.sha256(raw).hexdigest(), upload(raw)))
+        with self.assertRaises(HTTPException) as error:
+            asyncio.run(course_data.confirm_import_preview(self.course['id'], saved['id'], course_data.PreviewChoices()))
+        self.assertEqual(error.exception.status_code, 409)
+        fresh = asyncio.run(course_data.repreview_saved_import(self.course['id'], saved['id'], json.dumps(config), '一班'))
+        with self.assertRaises(HTTPException) as error:
+            asyncio.run(course_data.confirm_import_preview(self.course['id'], fresh['id'], course_data.PreviewChoices()))
+        self.assertEqual(error.exception.status_code, 422)
+
+    def test_preview_recovers_after_import_before_status_update(self):
+        raw = '学号,姓名,成绩\n01,甲,3\n'.encode()
+        config = {'sheets': [{'sheet':'', 'mapping':course_data.parse('scores.csv', raw)['mapping'], 'wide_columns':[]}]}
+        saved = asyncio.run(course_data.save_import_preview(self.course['id'], upload(raw), json.dumps(config), '一班'))
+        original = course_data.import_file
+        async def crash_after_import(*args, **kwargs):
+            await original(*args, **kwargs)
+            raise RuntimeError('simulated interruption')
+        with patch('backend.course_data.import_file', side_effect=crash_after_import):
+            with self.assertRaises(RuntimeError):
+                asyncio.run(course_data.confirm_import_preview(self.course['id'], saved['id'], course_data.PreviewChoices()))
+        self.assertEqual(course_data.get_import_preview(self.course['id'], saved['id'])['state'], 'confirming')
+        recovered = asyncio.run(course_data.confirm_import_preview(self.course['id'], saved['id'], course_data.PreviewChoices()))
+        self.assertTrue(recovered['duplicate'])
+        self.assertEqual(len(course_data.batches(self.course['id'])), 1)
+
+    def test_identity_change_between_confirmation_and_import_is_rejected(self):
+        raw = '学号,姓名,成绩\n01,甲,3\n'.encode()
+        config = {'sheets': [{'sheet':'', 'mapping':course_data.parse('scores.csv', raw)['mapping'], 'wide_columns':[]}]}
+        saved = asyncio.run(course_data.save_import_preview(self.course['id'], upload(raw), json.dumps(config), '一班'))
+        original = course_data.import_file
+        async def competing_import(*args, **kwargs):
+            other = '学号,姓名,成绩\n01,甲,4\n'.encode()
+            await original(self.course['id'], '一班', json.dumps(config), hashlib.sha256(other).hexdigest(), upload(other))
+            return await original(*args, **kwargs)
+        with patch('backend.course_data.import_file', side_effect=competing_import):
+            with self.assertRaises(HTTPException) as error:
+                asyncio.run(course_data.confirm_import_preview(self.course['id'], saved['id'], course_data.PreviewChoices()))
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual(len(course_data.batches(self.course['id'])), 1)
+        fresh = asyncio.run(course_data.repreview_saved_import(self.course['id'], saved['id'], json.dumps(config), '一班'))
+        self.assertTrue(fresh['identities'][0]['candidates'])
+
+    def test_simultaneous_preview_confirmation_has_one_batch(self):
+        raw = '学号,姓名,成绩\n01,甲,3\n'.encode()
+        config = {'sheets': [{'sheet':'', 'mapping':course_data.parse('scores.csv', raw)['mapping'], 'wide_columns':[]}]}
+        saved = asyncio.run(course_data.save_import_preview(self.course['id'], upload(raw), json.dumps(config), '一班'))
+        async def confirm_twice():
+            return await asyncio.gather(*(course_data.confirm_import_preview(self.course['id'], saved['id'], course_data.PreviewChoices()) for _ in range(2)))
+        results = asyncio.run(confirm_twice())
+        self.assertEqual(results[0]['batch_id'], results[1]['batch_id'])
+        self.assertEqual(len(course_data.batches(self.course['id'])), 1)
+
+    def test_course_filter_choices_exclude_other_courses_and_trashed_batches(self):
+        raw = '学号,姓名,活动,成绩\n01,甲,阅读,3\n'.encode()
+        mapping = course_data.parse('scores.csv', raw)['mapping']
+        batch = invoke(course_data.import_file(self.course['id'], '一班', json.dumps(mapping), hashlib.sha256(raw).hexdigest(), upload(raw)))
+        other = course_data.create_course(course_data.Course(name='科学'))
+        self.assertEqual(course_data.course_filters(other['id'])['students'], [])
+        self.assertEqual(course_data.course_filters(self.course['id'])['activities'], ['阅读'])
+        course_data.change_batch(batch['batch_id'], 'trash')
+        self.assertEqual(course_data.course_filters(self.course['id'])['students'], [])
+        course_data.change_batch(batch['batch_id'], 'restore')
+        self.assertEqual(course_data.course_filters(self.course['id'])['classes'], ['一班'])
+
+    def test_advice_worklist_is_course_scoped(self):
+        raw = '学号,姓名,成绩\n01,甲,3\n'.encode()
+        mapping = course_data.parse('scores.csv', raw)['mapping']
+        invoke(course_data.import_file(self.course['id'], '一班', json.dumps(mapping), hashlib.sha256(raw).hexdigest(), upload(raw)))
+        student = course_data.course_profile(self.course['id'])['students'][0]['id']
+        draft = course_advice.AdviceText(observation='得3分', suggestion='复习', limitations='一次记录')
+        with patch('backend.course_advice.structured_review', return_value=(draft, 'test')):
+            item = course_advice.generate_advice(self.course['id'], course_advice.AdviceScope(student_id=student))
+        self.assertEqual(course_advice.advice_worklist(self.course['id'])['items'][0]['id'], item['id'])
+        other = course_data.create_course(course_data.Course(name='历史'))
+        self.assertEqual(course_advice.advice_worklist(other['id'])['count'], 0)
+        self.assertEqual(course_advice.advice_worklist(self.course['id'], state='confirmed')['count'], 0)
+
+    def test_question_student_resolution_uses_course_and_class(self):
+        raw = '学号,姓名,成绩\n01,小明,3\n'.encode()
+        mapping = course_data.parse('scores.csv', raw)['mapping']
+        invoke(course_data.import_file(self.course['id'], '一班', json.dumps(mapping), hashlib.sha256(raw).hexdigest(), upload(raw)))
+        other = '学号,姓名,成绩\n02,小明,4\n'.encode()
+        invoke(course_data.import_file(self.course['id'], '二班', json.dumps(mapping), hashlib.sha256(other).hexdigest(), upload(other)))
+        resolved, candidates = course_agent.resolve_question_student(self.course['id'], '', '查看小明的成绩')
+        self.assertEqual(resolved, '')
+        self.assertEqual(len(candidates), 2)
+        chosen, candidates = course_agent.resolve_question_student(self.course['id'], '', '查看二班小明的成绩')
+        self.assertEqual(candidates, [])
+        self.assertEqual(next(s['class_name'] for s in course_data.course_filters(self.course['id'])['students'] if s['id'] == chosen), '二班')
+        self.assertEqual(course_agent.resolve_question_student(self.course['id'], chosen, '查看小明的成绩')[0], chosen)
+        course = course_data.create_course(course_data.Course(name='科学'))
+        with self.assertRaises(HTTPException):
+            course_agent.resolve_question_student(course['id'], chosen, '查看小明的成绩')
+
+    def test_class_scope_prevents_cross_class_reads_and_questions(self):
+        raw = '学号,姓名,成绩\n01,小明,3\n'.encode()
+        mapping = course_data.parse('scores.csv', raw)['mapping']
+        invoke(course_data.import_file(self.course['id'], '一班', json.dumps(mapping), hashlib.sha256(raw).hexdigest(), upload(raw)))
+        other = '学号,姓名,成绩\n02,小红,4\n'.encode()
+        invoke(course_data.import_file(self.course['id'], '二班', json.dumps(mapping), hashlib.sha256(other).hexdigest(), upload(other)))
+        request = ChatRequest(question='查看记录', course_id=self.course['id'], course_class_name='一班')
+        result, _ = course_agent.execute_tool(request, 'read_course_records', {'class_name':'', 'activity':''})
+        self.assertEqual([row['student_name'] for row in result['records']], ['小明'])
+        with self.assertRaises(HTTPException):
+            course_agent.resolve_question_student(self.course['id'], '', '查看二班小红', '一班')
+        with self.assertRaises(ValueError):
+            course_agent.execute_tool(request, 'read_course_record_page', {'class_name':'二班','activity':'','offset':'0','version':''})
+
+    def test_chat_returns_same_name_candidates_without_model(self):
+        from backend.main import learning_chat
+        for name, identifier in [('一班', '01'), ('二班', '02')]:
+            raw = f'学号,姓名,成绩\n{identifier},小明,3\n'.encode()
+            mapping = course_data.parse('scores.csv', raw)['mapping']
+            invoke(course_data.import_file(self.course['id'], name, json.dumps(mapping), hashlib.sha256(raw).hexdigest(), upload(raw)))
+        result = learning_chat(ChatRequest(question='查看小明成绩', course_id=self.course['id'], use_tools=True))
+        self.assertEqual(result['cards'][0]['intent'], 'course_student')
+        self.assertEqual(len(result['cards'][0]['options']), 2)
+        self.assertEqual(result['trace'], [])

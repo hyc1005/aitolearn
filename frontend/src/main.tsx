@@ -1,6 +1,7 @@
 import { FollowUpEditor, StudentFollowUps } from './FollowUp'
 import { CourseImport } from './CourseImport'
 import { CourseProfile } from './CourseProfile'
+import { CourseDashboard } from './CourseDashboard'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App, Alert, Button, Card, ConfigProvider, Drawer, Empty, Input, Layout, Select, Skeleton, Space, Steps, Table, Tag, Tooltip, Typography, theme } from 'antd'
@@ -24,7 +25,7 @@ type Row = Record<string, any>
 type Axis = { id: string; label: string; score: number | null; n: number; coverage: number; population: number; status: string; earned: number; possible: number; distribution: number[] }
 const noAxes: Axis[] = []
 const pages = [
-  ['chat', '学情对话'], ['import', '数据导入'], ['materials', '课程与资料'], ['overview', '班级诊断'],
+  ['course', '课程首页'], ['chat', '学情对话'], ['import', '数据导入'], ['materials', '课程与资料'], ['overview', '班级诊断'],
   ['student', '画像'], ['drafts', '学习建议'], ['tasks', '任务中心'], ['settings', '设置'],
 ] as const
 const pageKeys = new Set<string>(pages.map(([key]) => key))
@@ -137,8 +138,29 @@ function SourcePage({ citation }: { citation: Row }) {
 function Workbench() {
   const { message } = App.useApp()
   const [page, setPage] = useState<string>(pageFromHash)
-  const [courseId, setCourseId] = useState('')
+  const [courseId, setCourseId] = useState(() => { try { return localStorage.getItem('aitolearn.course') || '' } catch { return '' } })
+  useEffect(() => {
+    try { courseId ? localStorage.setItem('aitolearn.course', courseId) : localStorage.removeItem('aitolearn.course') } catch { /* Storage is optional. */ }
+  }, [courseId])
+  useEffect(() => {
+    let active = true
+    void api<Row[]>('/course-data/courses').then(items => {
+      if (active) setCourseId(current => current && !items.some(item => item.id === current) ? '' : current)
+    }).catch(() => {})
+    return () => { active = false }
+  }, [])
   const [courseStudentId, setCourseStudentId] = useState('')
+  const [courseClassName, setCourseClassName] = useState('')
+  function changeCourse(id: string) {
+    setCourseId(id)
+    setCourseClassName('')
+  }
+  function viewCourseStudent(id: string) {
+    setCourseStudentId(id)
+    setCourseClassName('')
+  }
+  const [courseAdviceId, setCourseAdviceId] = useState('')
+  const [coursePreviewId, setCoursePreviewId] = useState('')
   const [mobile, setMobile] = useState(() => window.matchMedia(mobileSidebarQuery).matches)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [chatFocus, setChatFocus] = useState(false)
@@ -433,21 +455,31 @@ function Workbench() {
     if (result.continuation_error) message.warning('未自动生成建议：' + result.continuation_error)
   })
   const navExpanded = mobile ? mobileOpen : !rail
+  const focusNavigation = useRef(false)
+  React.useLayoutEffect(() => {
+    if (focusNavigation.current) {
+      focusNavigation.current = false
+      const button = navExpanded ? navClose.current : navToggle.current
+      button?.focus()
+    }
+  }, [navExpanded])
   const toggleNav = () => {
+    focusNavigation.current = true
     if (mobile) { setMobileOpen(!mobileOpen); return }
     setRail(!rail)
     try { localStorage.setItem(sidebarPreference, String(!rail)) } catch { /* The toggle still works for this visit. */ }
   }
   const closeNav = () => {
+    focusNavigation.current = true
     if (mobile) setMobileOpen(false)
     else { setRail(true); try { localStorage.setItem(sidebarPreference, 'true') } catch { /* Keep the current view usable. */ } }
-    requestAnimationFrame(() => navToggle.current?.focus())
+
   }
   const focused = page === 'chat' && chatFocus
   const brandSymbol = <span className="brand-symbol" role="img" aria-label="智慧学伴"><svg aria-hidden="true" className="brand-mascot" viewBox="0 0 48 48" fill="none"><rect x="4" y="4" width="40" height="40" rx="13" fill="#b1aaf1"/><path d="M12 17c4-2.4 8-2.1 12 1 4-3.1 8-3.4 12-1v15c-4-2-8-1.8-12 1-4-2.8-8-3-12-1z" fill="#fff9e9" stroke="#38315e" strokeWidth="2" strokeLinejoin="round"/><path d="M24 18v15M17.5 23.5h.1m12.8 0h.1M20 27c2 2 6 2 8 0" stroke="#38315e" strokeWidth="2" strokeLinecap="round"/><path d="M34 9v5m-2.5-2.5h5" stroke="#ffe49d" strokeWidth="2" strokeLinecap="round"/></svg></span>
   return <Layout className={(page === 'chat' ? 'shell shell-chat' : 'shell') + (focused ? ' focused-chat' : '') + (navExpanded ? ' nav-open' : ' nav-closed')}>
     <button type="button" className="nav-open-button" ref={navToggle} aria-label="展开导航" aria-controls="workbench-navigation"
-      aria-expanded={navExpanded} onClick={() => { toggleNav(); requestAnimationFrame(() => navClose.current?.focus()) }}>
+      aria-expanded={navExpanded} onClick={toggleNav}>
       <NavIcon name="toggle" />
     </button>
     {mobile && navExpanded && <button className="nav-backdrop" aria-label="关闭导航遮罩" onClick={closeNav} />}
@@ -478,6 +510,7 @@ function Workbench() {
     <Layout.Content className="content">
       {page !== 'overview' && page !== 'chat' && <header className="page-head"><Title level={2}>{page === 'run' ? '任务详情' : pages.find(p => p[0] === page)?.[1]}</Title>
         {page === 'run' && <Button onClick={() => openRun('')}>返回任务中心</Button>}</header>}
+      {page === 'course' && <CourseDashboard api={api} course={courseId} setCourse={changeCourse} setStudent={viewCourseStudent} setAdviceId={setCourseAdviceId} setPreviewId={setCoursePreviewId} open={goTo} />}
       <Diagnostics active={page === 'overview'} data={data.groups && (!activeSnapshot || activeSnapshot === data.snapshot_id) ? data as Profile : undefined}
         count={students.length} attempts={report?.valid_scored} busy={busy} api={api}
         openImport={() => goTo('import')} openEvidence={target => void readEvidence(target)}
@@ -486,7 +519,7 @@ function Workbench() {
         launchGroup={({ group, node, snapshot_id }) => void launch({ group, node, snapshot_id })} />
       <div className="chat-page" hidden={page !== 'chat'}>
         <LearningChat active={page === 'chat'} snapshot={activeSnapshot} focusChanged={setChatFocus}
-          courseId={courseId} setCourseId={setCourseId} courseStudentId={courseStudentId} setCourseStudentId={setCourseStudentId}
+          courseId={courseId} setCourseId={changeCourse} courseStudentId={courseStudentId} setCourseStudentId={setCourseStudentId} courseClassName={courseClassName} setCourseClassName={setCourseClassName}
           pendingRun={latestClean?.stage === 'confirm' && latestClean.state === 'done' ? latestClean.id : undefined}
           openAdvice={target => setNewAdvice(target)}
           students={(data.snapshot_id === activeSnapshot ? students : []) as Parameters<typeof LearningChat>[0]['students']}
@@ -515,7 +548,8 @@ function Workbench() {
         rebase={() => perform(async () => { openRun((await api('/imports/' + runDetail?.payload.batch_id + '/rebase', post)).run_id) })}
         confirm={() => { if (runDetail) void confirmClean(runDetail) }} />}
       {page === 'import' && <>
-        <CourseImport />
+        <CourseImport initialCourse={courseId} initialPreview={coursePreviewId} clearPreview={() => setCoursePreviewId('')} onImported={(id, name, destination) => {setCourseId(id); setCourseClassName(name); setCourseStudentId(''); goTo(destination)}} />
+        <details className="spaced"><summary>历史快照导入与清洗</summary>
         <Card title="当前步骤" extra={latestClean && <Button onClick={() => openRun(latestClean.id)}>查看任务详情</Button>}>
           <Steps current={latestClean?.state === 'failed' ? 1 : cleanDetail?.stage === 'confirm' && cleanDetail.state === 'done' ? 2 :
             report?.snapshot_id ? 3 : latestClean ? 1 : 0} items={[
@@ -591,6 +625,7 @@ function Workbench() {
               { title: '原值', dataIndex: 'original', render: v => typeof v === 'string' ? v : JSON.stringify(v) }, { title: '原因', dataIndex: 'reason', ...issueFilters(report?.issues || []) },
               { title: '', render: (_, r) => (r.source.includes('作答记录') || r.sheet === '作答记录' || r.source.startsWith('教师修订-')) && <Button onClick={() => { setCorrection(r); setCorrected('{}') }}>修正</Button> }]} />
         </Card>
+        </details>
       </>}
       {page === 'materials' && <>
         <Card title="课程地图"><Table<Row> size="small" rowKey="指标编号" dataSource={curriculum.indicators || []} pagination={false}
@@ -621,7 +656,7 @@ function Workbench() {
           <Button onClick={() => goTo('chat')}>回到学情对话</Button><Text type="secondary">课程与资料可以跳过，之后随时补充和发布。</Text></Space></Card>
       </>}
       {page === 'student' && <>
-        <CourseProfile api={api} course={courseId} setCourse={setCourseId} student={courseStudentId} setStudent={setCourseStudentId} />
+        <CourseProfile api={api} course={courseId} setCourse={changeCourse} student={courseStudentId} setStudent={viewCourseStudent} adviceId={courseAdviceId} clearAdviceId={() => setCourseAdviceId('')} />
         <Card className="student-profile-card" title={target ? (student ? '学生 ' : '班级 ') + target.id : '学习表现'}
           extra={<Space wrap><Select aria-label="选择画像对象" placeholder="搜索学生或班级" className="profile-target" allowClear
             showSearch={{ optionFilterProp: 'label' }} value={target && target.kind + ':' + target.id} options={profileChoices}
@@ -677,6 +712,7 @@ function Workbench() {
         <Card id="model-access" title="模型接入">
           <ModelAccessPage access={modelAccess} api={api} update={setModelAccess} />
         </Card>
+        <Card title="备份与恢复"><p>停止工作台后，在终端运行备份或恢复命令。恢复始终写入新的数据目录。</p><code>.\.venv\Scripts\python.exe -m scripts.backup_data create var 备份.zip</code><br /><code>.\.venv\Scripts\python.exe -m scripts.backup_data restore 备份.zip 新数据目录</code></Card>
         <Card title="任务中心"><Button onClick={() => goTo('tasks')}>打开任务中心</Button></Card>
         <Card title="运行环境"><Space wrap>
           <Tag color={health.model_configured ? 'success' : 'warning'}>模型 {health.model_configured ? '已配置' : '待配置'}</Tag>
@@ -706,7 +742,7 @@ function Workbench() {
       styles={{ body: { display: 'flex', flexDirection: 'column', overflow: 'hidden' } }}>
       {replay && <CaseReplay data={replay} openCitation={setCitation} />}
     </Drawer>
-    <Drawer open={!!correction} title="修正作答记录" size={500} onClose={() => setCorrection(undefined)}>
+    <Drawer open={!!correction} title="修正作答记录" size="min(500px, 100vw)" onClose={() => { if (corrected === '{}' || window.confirm('修正内容尚未保存，是否放弃？')) setCorrection(undefined) }}>
       {correction && <><Paragraph>{correction.source} · 第 {correction.line} 行 · {correction.reason}</Paragraph>
         <Input.TextArea aria-label="修订字段" value={corrected} onChange={e => setCorrected(e.target.value)} rows={6} placeholder='{"得分":"2"}' />
         <Button type="primary" className="spaced" loading={busy} onClick={() => perform(async () => {
@@ -734,7 +770,7 @@ function Workbench() {
         </div> : <Empty description={selected.axis.status} />}
       </>}
     </Drawer>
-    <Drawer open={!!doc} title={doc?.name} size={850} onClose={() => setDoc(undefined)}>
+    <Drawer open={!!doc} title={doc?.name} size="min(850px, 100vw)" onClose={() => { if (!Object.keys(changes).length || window.confirm('资料校订尚未保存，是否放弃？')) setDoc(undefined) }}>
       {doc && <>
         {doc.error && <Alert type="error" title={doc.error} />}
         {doc.extraction && <Paragraph type="secondary">PDF 文字层 {doc.extraction.text_pages} 页 · {doc.extraction.ocr_units
@@ -770,7 +806,7 @@ function Workbench() {
         })}>保存绑定</Button>
       </Space>
     </Drawer>
-    <Drawer open={!!draft} title={(draft?.draft_mode === 'observation' ? '学情观察稿 · ' : '教学安排 · ') + (draft?.student || draft?.group || '')} size="min(860px, 100vw)" onClose={() => setDraft(undefined)}
+    <Drawer open={!!draft} title={(draft?.draft_mode === 'observation' ? '学情观察稿 · ' : '教学安排 · ') + (draft?.student || draft?.group || '')} size="min(860px, 100vw)" onClose={() => { if (!changed || window.confirm('建议修改尚未保存，是否放弃？')) setDraft(undefined) }}
       footer={draft && <Space wrap className="draft-controls">
         {changed ? <Button type="primary" loading={busy} onClick={() => saveDraft(false)}>保存修订并重新终审</Button>
           : draft.approved ? <Button type="primary" loading={busy} onClick={() => perform(async () => setPreview(await api('/recommendations/' + draft.id + '/preview')))}>查看学生练习单</Button>

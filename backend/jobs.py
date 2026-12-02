@@ -62,6 +62,9 @@ def run():
                             put(conn, "material", prior["id"], {**prior, "state": "replaced"})
                         put(conn, "material", doc["id"], {**doc, "state": "published"})
                 job["result"] = {"material": doc["id"]}
+            elif job["kind"] in {"course_advice_generate", "course_advice_review"}:
+                from .course_advice import run_advice_job
+                run_advice_job(job)
             elif job["kind"] == "clean":
                 run_cleaning(job)
             elif job["kind"] == "generate":

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 
 const shapes: Record<string, ReactNode> = {
+  course: <><path className="nav-fill" d="M2 7 8 2l6 5v6H2Z" /><path d="M6 13V9h4v4" /></>,
   overview: <><rect className="nav-fill" x="2" y="3" width="12" height="10" rx="2" /><path d="M2 6.5h12M6.5 6.5V13m3.7-6.5V13M2 9.8h12" /></>,
   chat: <><path className="nav-fill" d="M7 6h5a2 2 0 0 1 2 2v5l-2.5-1.5H9a2 2 0 0 1-2-2Z" /><path className="nav-fill" d="M4 2.5h5a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2H5L2 10V4.5a2 2 0 0 1 2-2Z" /><path d="M4.5 5.5h4" /></>,
   models: <><path className="nav-fill" d="M4.5 5.5h7V8a3.5 3.5 0 0 1-7 0Z" /><path d="M6 5.5v-3m4 3v-3m-2 9v2M3.5 5.5h9" /></>,

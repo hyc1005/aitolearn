@@ -99,7 +99,27 @@ Windows 原生应用。前端使用 React、Ant Design 和 ECharts。后端使�
 
     .\.venv\Scripts\python.exe -m scripts.clean_data --input path\to\workbook.xlsx --output var\cleaning-check
 
+课程浏览器验收使用本机 Edge 和 Playwright Core，启动独立临时数据库及测试模型，不访问 `var/` 的业务库。先构建前端，再运行：
+
+```powershell
+npm.cmd --prefix frontend run build
+node scripts/check-course-workflow.cjs
+```
+
+脚本默认使用 `var/browser-test/node_modules/playwright-core` 和 Windows 默认 Edge 路径；可通过 `PLAYWRIGHT_MODULE`、`BROWSER_PATH` 和 `COURSE_ACCEPTANCE_PORT` 覆盖。测试模型会模拟一次科学课程生成失败以验证重试，不能作为真实模型或教师质量验收。运行会在系统临时目录留下独立测试数据库；不会清理业务数据。
+
 开发前端热更新使用 `npm.cmd --prefix frontend run dev`，API 由 Vite 代理。OpenAPI 位于 `/docs`。
+
+## 本机备份与恢复
+
+先运行 `scripts/stop.ps1` 停止工作台和后台任务。备份包含 SQLite 及 `files`、`previews` 中的业务文件，并校验数据库和关联文件。密钥和日志不包含在备份中。
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.backup_data create var C:\backup\aitolearn.zip
+.\.venv\Scripts\python.exe -m scripts.backup_data restore C:\backup\aitolearn.zip C:\backup\restored-data
+```
+
+备份文件和恢复目录必须尚不存在。恢复后可在独立环境中设置 `APP_DATA_DIR` 指向恢复目录进行核对。恢复不会覆盖原数据；若校验失败，检查错误后选择新的目标重试。
 
 ## Agent 命令行
 
